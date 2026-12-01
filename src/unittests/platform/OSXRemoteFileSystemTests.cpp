@@ -689,6 +689,45 @@ void OSXRemoteFileSystemTests::directoryChangedAfterCopy_isSeenInANewSession()
   QCOMPARE(data, QByteArray("c"));
 }
 
+void OSXRemoteFileSystemTests::sameFilesCopiedAgain_keepTheirHandles()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QDir folder(QDir(directory.path()).filePath("again"));
+  QVERIFY(QDir().mkpath(folder.path()));
+  QVERIFY(writeFile(folder.filePath("inside.txt"), "inside"));
+
+  Paste paste;
+  QVERIFY(paste.copy({folder.path()}));
+  const std::vector<std::string> first = paste.shown;
+  // what the system keeps: the handles it was given
+  const FileHandle folderHandle = paste.handleOf(paste.shownPath(0));
+  const FileHandle fileHandle = paste.handleOf(paste.shownPath(0, "inside.txt"));
+  Attributes before;
+  COMPARE_STATUS(paste.files->getAttributes(fileHandle, before), Status::Ok);
+
+  // gone on the computer that copied, the next look after a pause finds that out
+  const QString away = folder.path() + ".away";
+  QVERIFY(QDir().rename(folder.path(), away));
+  pause(paste.limits);
+  Attributes attributes;
+  COMPARE_STATUS(paste.files->getAttributes(folderHandle, attributes), Status::Stale);
+
+  // back and copied again: the same list, and what the system kept finds the files again
+  QVERIFY(QDir().rename(away, folder.path()));
+  QVERIFY(paste.copy({folder.path()}));
+  QCOMPARE(paste.shown, first);
+  COMPARE_STATUS(paste.files->getAttributes(folderHandle, attributes), Status::Ok);
+  QVERIFY(attributes.isDirectory);
+  QVERIFY(paste.handleOf(paste.shownPath(0)) == folderHandle);
+  QVERIFY(paste.handleOf(paste.shownPath(0, "inside.txt")) == fileHandle);
+  COMPARE_STATUS(paste.files->getAttributes(fileHandle, attributes), Status::Ok);
+  QCOMPARE(attributes.fileId, before.fileId);
+  QByteArray data;
+  COMPARE_STATUS(paste.readAll(fileHandle, data), Status::Ok);
+  QCOMPARE(data, QByteArray("inside"));
+}
+
 void OSXRemoteFileSystemTests::names_thatCanNotBeUsed_areLeftOut()
 {
   // names from another system that this one can not show

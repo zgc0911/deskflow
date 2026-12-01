@@ -609,6 +609,43 @@ void OSXRemoteFileVolumeTests::sourceGone_copyFails_volumeStays()
   QVERIFY2(timer.elapsed() < 10000, qPrintable(QString::number(timer.elapsed())));
 }
 
+void OSXRemoteFileVolumeTests::sameFilesCopiedAgain_openAgain()
+{
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QString folder = QDir(directory.path()).filePath("again");
+  QVERIFY(QDir().mkpath(folder));
+  QVERIFY(writeFile(QDir(folder).filePath("inside.txt"), "inside"));
+
+  Pasting pasting;
+  QVERIFY(pasting.mounted);
+  const auto first = pasting.copy({folder});
+  QCOMPARE(first.size(), size_t{1});
+  const QString path = QString::fromStdString(first[0]);
+  // the system looks at what is put on the clipboard and remembers what it found
+  QByteArray output;
+  QCOMPARE(run("/bin/ls", {path}, 30000, &output), 0);
+  QVERIFY2(output.contains("inside.txt"), output.constData());
+
+  // gone on the computer that copied: the list is looked at again once the cache of the system ran out,
+  // and the folder is no longer in it. the system still remembers where the folder was.
+  const QString away = folder + ".away";
+  QVERIFY(QDir().rename(folder, away));
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  const QString list = QFileInfo(path).path();
+  QCOMPARE(run("/bin/ls", {list}, 30000, &output), 0);
+  QVERIFY2(!output.contains("again"), output.constData());
+
+  // back and copied again: the same list at the same place, and the system opens it
+  QVERIFY(QDir().rename(away, folder));
+  QCOMPARE(pasting.copy({folder}), first);
+  QCOMPARE(run("/usr/bin/stat", {path}, 30000, &output), 0);
+  QCOMPARE(run("/bin/ls", {path}, 30000, &output), 0);
+  QVERIFY2(output.contains("inside.txt"), output.constData());
+  QCOMPARE(run("/bin/cat", {path + "/inside.txt"}, 30000, &output), 0);
+  QCOMPARE(output, QByteArray("inside"));
+}
+
 void OSXRemoteFileVolumeTests::otherClients_areTurnedAway()
 {
   Pasting pasting;

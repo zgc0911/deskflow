@@ -25,6 +25,7 @@ private Q_SLOTS:
   void fileChangedAfterCopy_isCopiedAsItIsNow();
   void slowSource_copyCompletes();
   void sourceGone_copyFails_volumeStays();
+  void sameFilesCopiedAgain_openAgain();
   void otherClients_areTurnedAway();
   void listingChangedBetweenPages_positionsAreRefused();
   void tooManyConnections_areClosed();

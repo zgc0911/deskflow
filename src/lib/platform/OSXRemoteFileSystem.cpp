@@ -9,6 +9,7 @@
 #include "base/Log.h"
 #include "deskflow/FileTransfer.h"
 
+#include <QMessageAuthenticationCode>
 #include <QString>
 
 #include <algorithm>
@@ -104,7 +105,9 @@ struct Node
   //! The directory of the list this belongs to
   uint64_t offer = 0;
   Kind kind = Kind::Entry;
+  //! How the system refers to it, and the number it knows it by. See State::place.
   nfs::FileHandle handle{};
+  uint64_t fileId = 0;
   std::string name;
   bool isDirectory = false;
   uint64_t size = 0;
@@ -181,6 +184,8 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
   std::condition_variable changed;
   std::shared_ptr<RemoteFiles> files;
   Limits limits;
+  //! What handles and file numbers are made with, nobody else knows it
+  QByteArray key;
   bool stopping = false;
   //! Counts interruptions, a call that waits fails when it changes
   uint64_t interruptions = 0;
@@ -213,6 +218,7 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
     return (found == handles.end()) ? nullptr : find(found->second);
   }
 
+  //! A new node, it has no handle until it is placed
   Node &add(uint64_t parent, const std::string &name, bool isDirectory)
   {
     Node node;
@@ -220,12 +226,46 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
     node.parent = parent;
     node.name = name;
     node.isDirectory = isDirectory;
-    // nobody must be able to guess the handle of a file
-    arc4random_buf(node.handle.data(), node.handle.size());
-    handles[node.handle] = node.id;
     const uint64_t id = node.id;
     // adding never moves the nodes that exist, pointers to them stay good
     return nodes.emplace(id, std::move(node)).first->second;
+  }
+
+  /*!
+  Give a node its handle and file number, which follow from \p identity: what it is on the other
+  computer. The system keeps the handles it was given, and does not ask again for a name it looked
+  up as long as the directory looks the same. A file that is gone, and then back in the same list,
+  must therefore come back with the same handle. Nobody can work a handle out without the key.
+  */
+  void place(Node &node, const std::string &identity)
+  {
+    QMessageAuthenticationCode code(QCryptographicHash::Sha256, key);
+    code.addData(QByteArrayView(identity.data(), static_cast<qsizetype>(identity.size())));
+    const QByteArray digest = code.result();
+    std::memcpy(node.handle.data(), digest.constData(), node.handle.size());
+    uint64_t number = 0;
+    std::memcpy(&number, digest.constData() + node.handle.size(), sizeof(number));
+    // the root has a small number of its own
+    node.fileId = number | (uint64_t{1} << 63);
+    handles[node.handle] = node.id;
+  }
+
+  static std::string identityOf(const Node &node)
+  {
+    // parts end with a character that no name has
+    std::string identity = (node.kind == Node::Kind::Offer) ? "list" : "entry";
+    identity += '\0';
+    identity += std::to_string(node.offerId);
+    identity += '\0';
+    if (node.kind == Node::Kind::Entry) {
+      identity += std::to_string(node.item);
+      identity += '\0';
+      identity += node.isDirectory ? 'd' : 'f';
+      identity += '\0';
+      // a copied file or directory itself, or something in a copied directory
+      identity += node.relativePath.empty() ? node.name : node.relativePath;
+    }
+    return identity;
   }
 
   //! Forget a file or a directory with all that is in it
@@ -236,7 +276,9 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
       return;
     }
     const std::vector<uint64_t> children = found->second.children;
-    handles.erase(found->second.handle);
+    if (const auto handle = handles.find(found->second.handle); handle != handles.end() && handle->second == id) {
+      handles.erase(handle);
+    }
     nodes.erase(found);
     stopStreamsOf(id);
     for (const uint64_t child : children) {
@@ -250,7 +292,7 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
     attributes.isDirectory = node.isDirectory;
     attributes.size = node.isDirectory ? 0 : node.size;
     attributes.modifiedTime = node.modifiedTime;
-    attributes.fileId = node.id;
+    attributes.fileId = node.fileId;
     return attributes;
   }
 
@@ -336,6 +378,7 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
     if (!topLevel) {
       child.relativePath = directory.relativePath.empty() ? entry.name : directory.relativePath + "/" + entry.name;
     }
+    place(child, identityOf(child));
     return child;
   }
 
@@ -844,7 +887,10 @@ OSXRemoteFileSystem::OSXRemoteFileSystem(std::shared_ptr<RemoteFiles> files, con
   root.isDirectory = true;
   root.modifiedTime = static_cast<int64_t>(std::time(nullptr));
   root.listing = Node::Listing::Done;
+  root.fileId = kRootId;
   arc4random_buf(root.handle.data(), root.handle.size());
+  m_state->key.resize(32);
+  arc4random_buf(m_state->key.data(), static_cast<size_t>(m_state->key.size()));
   m_state->handles[root.handle] = root.id;
   m_state->nodes.emplace(root.id, std::move(root));
 }
@@ -880,6 +926,7 @@ std::vector<std::string> OSXRemoteFileSystem::addOffer(const ClipboardFileList &
     offer->kind = Node::Kind::Offer;
     offer->offer = offer->id;
     offer->offerId = list.offerId;
+    state.place(*offer, State::identityOf(*offer));
     offer->modifiedTime = static_cast<int64_t>(std::time(nullptr));
     root->children.push_back(offer->id);
     root->byName.emplace(directoryName, offer->id);
