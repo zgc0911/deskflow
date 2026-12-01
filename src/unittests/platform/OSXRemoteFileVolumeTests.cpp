@@ -961,6 +961,39 @@ void OSXRemoteFileVolumeTests::mounted_isReadOnce()
   QCOMPARE(pasting.volume->access(), OSXRemoteFileVolume::Access::Allowed);
 }
 
+void OSXRemoteFileVolumeTests::readingThatWaits_doesNotHoldUpUnmounting()
+{
+  // macOS holds the reading thread while it asks the user, who may not answer
+  auto options = quickOptions();
+  options.readVolume = [](const std::string &) {
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    return 0;
+  };
+  Pasting pasting(options);
+  QVERIFY(pasting.mounted);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  QCOMPARE(pasting.volume->access(), OSXRemoteFileVolume::Access::Unknown);
+
+  QElapsedTimer timer;
+  timer.start();
+  pasting.volume->unmount();
+  QVERIFY2(timer.elapsed() < 1500, qPrintable(QString::number(timer.elapsed())));
+}
+
+void OSXRemoteFileVolumeTests::readingRefused_isTriedAgain()
+{
+  // refused at first, then the user allows it in the settings
+  auto options = quickOptions();
+  options.accessRetryMs = 300;
+  auto reads = std::make_shared<std::atomic<int>>(0);
+  options.readVolume = [reads](const std::string &) { return ++*reads <= 2 ? EPERM : 0; };
+  Pasting pasting(options);
+  QVERIFY(pasting.mounted);
+  QVERIFY(waitFor([&] { return pasting.volume->access() == OSXRemoteFileVolume::Access::Refused; }, 5000));
+  QVERIFY(waitFor([&] { return pasting.volume->access() == OSXRemoteFileVolume::Access::Allowed; }, 5000));
+  QVERIFY(reads->load() >= 3);
+}
+
 void OSXRemoteFileVolumeTests::contains_tellsWhatIsOnAVolume()
 {
   Pasting pasting;

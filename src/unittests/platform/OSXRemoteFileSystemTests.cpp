@@ -728,6 +728,40 @@ void OSXRemoteFileSystemTests::sameFilesCopiedAgain_keepTheirHandles()
   QCOMPARE(data, QByteArray("inside"));
 }
 
+void OSXRemoteFileSystemTests::folderInFolderOfTheSameName_areKeptApart()
+{
+  // a common layout: a project folder that holds a folder of the same name
+  QTemporaryDir directory;
+  QVERIFY(directory.isValid());
+  const QDir outer(QDir(directory.path()).filePath("same"));
+  QVERIFY(QDir().mkpath(outer.filePath("same")));
+  QVERIFY(writeFile(outer.filePath("top.txt"), "top"));
+  QVERIFY(writeFile(outer.filePath("same/x.txt"), "inner"));
+
+  Paste paste;
+  QVERIFY(paste.copy({outer.path()}));
+  const FileHandle outerHandle = paste.handleOf(paste.shownPath(0));
+  const FileHandle innerHandle = paste.handleOf(paste.shownPath(0, "same"));
+  QVERIFY(outerHandle != innerHandle);
+  Attributes outerAttributes;
+  Attributes innerAttributes;
+  COMPARE_STATUS(paste.files->getAttributes(outerHandle, outerAttributes), Status::Ok);
+  COMPARE_STATUS(paste.files->getAttributes(innerHandle, innerAttributes), Status::Ok);
+  QVERIFY(outerAttributes.fileId != innerAttributes.fileId);
+
+  // each shows what it holds
+  QStringList names;
+  COMPARE_STATUS(paste.names(outerHandle, names), Status::Ok);
+  QCOMPARE(names, QStringList({"same", "top.txt"}));
+  COMPARE_STATUS(paste.names(innerHandle, names), Status::Ok);
+  QCOMPARE(names, QStringList({"x.txt"}));
+  QByteArray data;
+  COMPARE_STATUS(paste.readAll(paste.handleOf(paste.shownPath(0, "top.txt")), data), Status::Ok);
+  QCOMPARE(data, QByteArray("top"));
+  COMPARE_STATUS(paste.readAll(paste.handleOf(paste.shownPath(0, "same/x.txt")), data), Status::Ok);
+  QCOMPARE(data, QByteArray("inner"));
+}
+
 void OSXRemoteFileSystemTests::names_thatCanNotBeUsed_areLeftOut()
 {
   // names from another system that this one can not show

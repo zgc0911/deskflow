@@ -35,6 +35,8 @@ private Q_SLOTS:
   void volumeLost_isMountedAgain();
   void contains_tellsWhatIsOnAVolume();
   void mounted_isReadOnce();
+  void readingThatWaits_doesNotHoldUpUnmounting();
+  void readingRefused_isTriedAgain();
 
 private:
   QString sourcePath(const QString &relative) const;

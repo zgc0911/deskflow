@@ -38,6 +38,19 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
+//! Read the directory at \p point once, returns zero or the error
+int readOnce(const std::string &point)
+{
+  DIR *directory = ::opendir(point.c_str());
+  if (directory == nullptr) {
+    return errno;
+  }
+  while (::readdir(directory) != nullptr) {
+  }
+  ::closedir(directory);
+  return 0;
+}
+
 //! Name of the mount point, which is what the system calls the volume
 const char *const kVolumeName = "Deskflow";
 
@@ -291,8 +304,7 @@ bool OSXRemoteFileVolume::isMounted() const
 
 OSXRemoteFileVolume::Access OSXRemoteFileVolume::access() const
 {
-  std::scoped_lock lock{m_mutex};
-  return m_access;
+  return static_cast<Access>(m_accessCheck->access.load());
 }
 
 bool OSXRemoteFileVolume::waitUntilMounted(int timeoutMs) const
@@ -390,6 +402,12 @@ void OSXRemoteFileVolume::run()
         m_changed.notify_all();
         continue;
       }
+      // macOS is asked again while it does not let this process read the volume
+      if (stillMounted && access() != Access::Allowed && Clock::now() >= m_nextAccessCheck) {
+        m_nextAccessCheck = Clock::now() + milliseconds(m_options.accessRetryMs);
+        startAccessCheck(point);
+      }
+      reportAccess();
     }
 
     const auto wake =
@@ -477,28 +495,37 @@ bool OSXRemoteFileVolume::mountNow()
   }
   m_server = std::move(server);
   LOG_DEBUG("files copied on other computers appear in %s", mountedAt.c_str());
-  checkAccess(mountedAt);
+  // macOS is asked right away, unless it said yes before: that is for the whole program
+  m_nextAccessCheck = Clock::now();
   return true;
 }
 
-void OSXRemoteFileVolume::checkAccess(const std::string &point)
+void OSXRemoteFileVolume::startAccessCheck(const std::string &point)
 {
-  // the first time, macOS asks the user and holds this thread until the answer. the root of the
-  // volume is answered here, without asking the other computer.
-  DIR *directory = ::opendir(point.c_str());
-  const int error = errno;
-  if (directory != nullptr) {
-    while (::readdir(directory) != nullptr) {
+  if (m_accessCheck->running.exchange(true)) {
+    return;
+  }
+  const auto read = m_options.readVolume ? m_options.readVolume : readOnce;
+  // the first time, macOS asks the user and holds this thread until the answer. the thread shares
+  // nothing with this object but the result, it may end after the object is gone.
+  std::thread([check = m_accessCheck, read, point] {
+    const int error = read(point);
+    Access access = Access::Allowed;
+    if (error != 0) {
+      access = (error == EPERM || error == EACCES) ? Access::Refused : Access::Unknown;
     }
-    ::closedir(directory);
-  }
-  Access access = Access::Allowed;
-  if (directory == nullptr) {
-    access = (error == EPERM || error == EACCES) ? Access::Refused : Access::Unknown;
-  }
-  {
-    std::scoped_lock lock{m_mutex};
-    m_access = access;
+    check->error = error;
+    check->access = static_cast<int>(access);
+    check->running = false;
+  }).detach();
+}
+
+void OSXRemoteFileVolume::reportAccess()
+{
+  const Access access = this->access();
+  const int error = m_accessCheck->error;
+  if (access == m_reportedAccess && error == m_reportedError) {
+    return;
   }
   if (access == Access::Refused) {
     LOG_WARN(
@@ -506,9 +533,13 @@ void OSXRemoteFileVolume::checkAccess(const std::string &point)
         "pasted here. Allow Deskflow to access network volumes in System Settings, Privacy & Security, Files and "
         "Folders"
     );
-  } else if (access == Access::Unknown) {
+  } else if (access == Access::Allowed && m_reportedAccess == Access::Refused) {
+    LOG_INFO("Deskflow may read the volume for copied files now, they can be pasted here");
+  } else if (access == Access::Unknown && error != 0) {
     LOG_WARN("can't read the volume for copied files: %s", std::strerror(error));
   }
+  m_reportedAccess = access;
+  m_reportedError = error;
 }
 
 void OSXRemoteFileVolume::discardMount(bool unmountIt)

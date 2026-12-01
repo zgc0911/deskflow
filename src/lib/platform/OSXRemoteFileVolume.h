@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -59,6 +60,10 @@ public:
     int retryAfterMs = 60000;
     //! The process the mount point is named after, zero for this one. Tests pretend to be another.
     long owner = 0;
+    //! Reads the volume at a path once, returns zero or the error. Tests replace it, see access().
+    std::function<int(const std::string &)> readVolume;
+    //! How long to wait before reading the volume again, while this process may not
+    int accessRetryMs = 10000;
   };
 
   OSXRemoteFileVolume(std::shared_ptr<RemoteFiles> files, Options options);
@@ -91,13 +96,15 @@ public:
     Refused
   };
 
-  //! Whether this process may read the volume, as found when it was last mounted
+  //! Whether this process may read the volume
   /*!
   The volume is a network volume to macOS, which asks the user whether
   Deskflow may read such volumes. A file on the pasteboard is given to other
   programs only if the program that put it there may read it. So the volume
-  is read once after it is mounted, which makes macOS ask. Unknown until that
-  is answered.
+  is read once it is mounted, which makes macOS ask, and read again now and
+  then while it may not be read: the user may allow it in the settings.
+  Unknown until macOS answers. The reading runs on a thread of its own, as
+  macOS holds it until the user answers: stopping never waits for that.
   */
   Access access() const;
 
@@ -139,8 +146,18 @@ private:
   void run();
   //! Runs on the thread of the volume, without the mutex
   bool mountNow();
-  //! Read the volume mounted at \p point once, see access(). Runs like mountNow.
-  void checkAccess(const std::string &point);
+  //! Read the volume mounted at \p point on a thread of its own, unless that runs already. See access().
+  void startAccessCheck(const std::string &point);
+  //! Log what changed about the access. Runs on the thread of the volume.
+  void reportAccess();
+
+  //! Shared with the thread that reads the volume, which may outlive this object
+  struct AccessCheck
+  {
+    std::atomic<int> access{static_cast<int>(Access::Unknown)};
+    std::atomic<int> error{0};
+    std::atomic<bool> running{false};
+  };
   void discardMount(bool unmountIt);
 
   Options m_options;
@@ -152,7 +169,7 @@ private:
   mutable std::mutex m_mutex;
   mutable std::condition_variable m_changed;
   Mounting m_mounting = Mounting::Pending;
-  Access m_access = Access::Unknown;
+  std::shared_ptr<AccessCheck> m_accessCheck = std::make_shared<AccessCheck>();
   bool m_stop = false;
   //! Makes the mount command give up, read without the mutex
   std::atomic<bool> m_cancel{false};
@@ -168,6 +185,9 @@ private:
   std::string m_ownDirectory;
   std::string m_madeMountPoint;
   std::string m_mountedAt;
+  std::chrono::steady_clock::time_point m_nextAccessCheck{};
+  Access m_reportedAccess = Access::Unknown;
+  int m_reportedError = 0;
 
   std::thread m_thread;
 };

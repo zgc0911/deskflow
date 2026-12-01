@@ -262,8 +262,17 @@ struct OSXRemoteFileSystem::State : std::enable_shared_from_this<OSXRemoteFileSy
       identity += '\0';
       identity += node.isDirectory ? 'd' : 'f';
       identity += '\0';
-      // a copied file or directory itself, or something in a copied directory
-      identity += node.relativePath.empty() ? node.name : node.relativePath;
+      // a copied file or directory itself, or something in a copied directory. the two never
+      // match: a copied folder "same" may hold a folder "same", whose path is the same name.
+      if (node.relativePath.empty()) {
+        identity += "copied";
+        identity += '\0';
+        identity += node.name;
+      } else {
+        identity += "inside";
+        identity += '\0';
+        identity += node.relativePath;
+      }
     }
     return identity;
   }

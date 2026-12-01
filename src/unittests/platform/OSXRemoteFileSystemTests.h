@@ -32,6 +32,7 @@ private Q_SLOTS:
   void fileDeletedAfterCopy_isGoneInANewSession();
   void directoryChangedAfterCopy_isSeenInANewSession();
   void sameFilesCopiedAgain_keepTheirHandles();
+  void folderInFolderOfTheSameName_areKeptApart();
   void names_thatCanNotBeUsed_areLeftOut();
   void olderLists_areDropped();
   void olderLists_beingPasted_areKept();
