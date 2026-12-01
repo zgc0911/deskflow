@@ -145,6 +145,8 @@ bool LocalFileSystem::actAsSessionUser()
   }
   s_checkedAt = now;
   s_acting = false;
+  // asking needs the privileges of the system, which the user that this thread acts as lacks
+  RevertToSelf();
 
   DWORD session = 0;
   HANDLE user = nullptr;
