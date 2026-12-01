@@ -1117,7 +1117,6 @@ void Server::processOptions()
         LOG_INFO("clipboard sharing is disabled");
       }
     } else if (id == kOptionFileSharing) {
-      m_computer->fileTransfer().setEnabled(value != 0);
       if (value == 0) {
         LOG_INFO("sharing files through the clipboard is disabled");
       }
@@ -1139,8 +1138,17 @@ void Server::processOptions()
   m_relativeMoves = newRelativeMoves;
   m_protocol = Settings::networkProtocol();
 
+  m_computer->fileTransfer().setEnabled(sharesFiles(*options, m_enableClipboard, m_maximumClipboardSize));
+}
+
+bool Server::sharesFiles(const ServerConfig::ScreenOptions &options, bool clipboard, size_t clipboardSize)
+{
   // files are shared through the clipboard, so not without it
-  m_computer->fileTransfer().setEnabled(m_enableClipboard && m_maximumClipboardSize != 0);
+  if (!clipboard || clipboardSize == 0) {
+    return false;
+  }
+  const auto files = options.find(kOptionFileSharing);
+  return files == options.end() || files->second != 0;
 }
 
 void Server::handleShapeChanged(BaseClientProxy *client)

@@ -200,6 +200,14 @@ public:
   void sendConnectedClientsIpc() const;
   size_t getMaximumClipboardSizeBytes() const;
 
+  //! Whether copied files are shared
+  /*!
+  They go through the clipboard, so not where \p clipboard sharing is off or its
+  \p clipboardSize is nothing. Where it is on, the option for files in \p options
+  decides, sharing them when it is not there.
+  */
+  static bool sharesFiles(const ServerConfig::ScreenOptions &options, bool clipboard, size_t clipboardSize);
+
   //@}
 
 private:
