@@ -9,6 +9,7 @@
 #include "base/Log.h"
 #include "deskflow/Clipboard.h"
 #include "deskflow/ClipboardFileList.h"
+#include "deskflow/LocalFileSystem.h"
 #include "platform/MSWindowsClipboard.h"
 #include "platform/MSWindowsClipboardBitmapConverter.h"
 #include "platform/MSWindowsClipboardHTMLConverter.h"
@@ -20,6 +21,9 @@
 
 #include <ShellAPI.h>
 #include <ole2.h>
+
+#include <cstdio>
+#include <string>
 
 namespace {
 
@@ -46,6 +50,86 @@ void addConverted(
     GlobalUnlock(converted);
   }
   GlobalFree(converted);
+}
+
+std::string hexOf(HRESULT result)
+{
+  char text[16];
+  std::snprintf(text, sizeof(text), "0x%08lx", static_cast<unsigned long>(result));
+  return text;
+}
+
+//! The paths in a list of copied files as the shell hands it out
+void pathsOf(HDROP drop, std::vector<std::string> &paths)
+{
+  const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+  for (UINT index = 0; index < count; ++index) {
+    const UINT length = DragQueryFileW(drop, index, nullptr, 0);
+    std::wstring path(length + 1, L'\0');
+    if (DragQueryFileW(drop, index, path.data(), length + 1) == length && length > 0) {
+      path.resize(length);
+      paths.push_back(QString::fromStdWString(path).toStdString());
+    }
+  }
+}
+
+//! The list of the shell itself, it puts this on the clipboard along with the paths of copied files
+UINT shellListFormat()
+{
+  static const UINT format = RegisterClipboardFormatW(L"Shell IDList Array");
+  return format;
+}
+
+//! Read the paths of copied files with the functions of the clipboard, \p problem tells what went wrong
+void readThroughClipboard(HWND window, std::vector<std::string> &paths, std::string &problem)
+{
+  bool opened = false;
+  for (int attempt = 0; attempt < 5 && !opened; ++attempt) {
+    opened = OpenClipboard(window) != FALSE;
+    if (!opened) {
+      Sleep(5);
+    }
+  }
+  if (!opened) {
+    problem = "can't open the clipboard: " + std::to_string(GetLastError());
+    return;
+  }
+  auto *drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+  if (drop == nullptr) {
+    problem = "the clipboard hands out no list: " + std::to_string(GetLastError());
+  } else {
+    pathsOf(drop, paths);
+    if (paths.empty()) {
+      problem = "the list is empty";
+    }
+  }
+  CloseClipboard();
+}
+
+//! Ask the object that the program which copied put on the clipboard for the paths itself
+void readThroughObject(std::vector<std::string> &paths, std::string &problem)
+{
+  IDataObject *object = nullptr;
+  HRESULT result = OleGetClipboard(&object);
+  if (FAILED(result) || object == nullptr) {
+    problem = "no object: " + hexOf(result);
+    return;
+  }
+  FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+  STGMEDIUM medium = {};
+  result = object->GetData(&format, &medium);
+  object->Release();
+  if (FAILED(result)) {
+    problem = "the object gives no list: " + hexOf(result);
+    return;
+  }
+  if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal != nullptr) {
+    pathsOf(static_cast<HDROP>(medium.hGlobal), paths);
+  }
+  ReleaseStgMedium(&medium);
+  if (paths.empty()) {
+    problem = "the list of the object is empty";
+  }
 }
 
 //! Handle the messages of this thread for \p milliseconds, calls of other applications among them
@@ -370,35 +454,42 @@ bool MSWindowsClipboardFiles::takeOff()
 bool MSWindowsClipboardFiles::readFiles(HWND window, std::vector<std::string> &paths)
 {
   paths.clear();
-  // files of other computers are virtual: they have no paths and are never on the clipboard this way
-  if (!IsClipboardFormatAvailable(CF_HDROP)) {
+  // files of other computers are virtual: they have no paths and are never on the clipboard this way.
+  // copied in the shell, its own list is there too.
+  const bool listed = IsClipboardFormatAvailable(CF_HDROP) != FALSE;
+  if (!listed && IsClipboardFormatAvailable(shellListFormat()) == FALSE) {
     return false;
   }
 
-  bool opened = false;
-  for (int attempt = 0; attempt < 5 && !opened; ++attempt) {
-    opened = OpenClipboard(window) != FALSE;
-    if (!opened) {
-      Sleep(5);
+  // the core running as SYSTEM, as the background service starts it, has been seen to get no
+  // paths of files copied in the shell. what goes wrong is told in the log, each way is tried.
+  std::string problem = "no list on the clipboard";
+  if (listed) {
+    readThroughClipboard(window, paths, problem);
+  }
+  if (paths.empty()) {
+    LOG_DEBUG("copied files not read from the clipboard: %s", problem.c_str());
+    readThroughObject(paths, problem);
+    if (paths.empty()) {
+      LOG_DEBUG("copied files not read from the object on the clipboard: %s", problem.c_str());
     }
   }
-  if (!opened) {
-    LOG_WARN("can't open the clipboard to read the copied files: %d", static_cast<int>(GetLastError()));
-    return false;
-  }
-
-  auto *drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
-  if (drop != nullptr) {
-    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-    for (UINT index = 0; index < count; ++index) {
-      const UINT length = DragQueryFileW(drop, index, nullptr, 0);
-      std::wstring path(length + 1, L'\0');
-      if (DragQueryFileW(drop, index, path.data(), length + 1) == length && length > 0) {
-        path.resize(length);
-        paths.push_back(QString::fromStdWString(path).toStdString());
+  if (paths.empty() && deskflow::LocalFileSystem::runsAsSystem()) {
+    const deskflow::LocalFileSystem::SessionUser user;
+    if (user.acting()) {
+      readThroughClipboard(window, paths, problem);
+      if (paths.empty()) {
+        LOG_DEBUG("copied files not read as the logged on user either: %s", problem.c_str());
       }
     }
   }
-  CloseClipboard();
-  return !paths.empty();
+
+  if (paths.empty()) {
+    if (listed) {
+      LOG_WARN("the files copied on this computer can't be read from the clipboard, they are not shared");
+    }
+    return false;
+  }
+  LOG_DEBUG("read %d copied files from the clipboard", static_cast<int>(paths.size()));
+  return true;
 }
