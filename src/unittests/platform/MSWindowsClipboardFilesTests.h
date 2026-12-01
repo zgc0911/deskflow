@@ -37,6 +37,8 @@ private Q_SLOTS:
   void clipboard_gone_takesTheFilesOff();
   void clipboard_goneWhileHeldOpen_takesTheFilesOff();
   void readFiles_reportsCopiedPaths();
+  void runForLines_collectsWhatItPrints();
+  void runForLines_endsWhatTakesTooLong();
 
 private:
   QString sourcePath(const QString &relative) const;

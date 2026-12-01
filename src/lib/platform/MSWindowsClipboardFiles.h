@@ -87,9 +87,32 @@ public:
   //! Read the paths of the files copied on this computer
   /*!
   Opens the clipboard for \p window. Files that another computer copied are
-  not reported, they are not real files here.
+  not reported, they are not real files here. Where the process runs as SYSTEM,
+  as the background service starts the core, files copied in the shell are not
+  on the clipboard as the process sees it: a short process of the logged on
+  user reads them, see kCopiedFilesArgument.
   */
   static bool readFiles(HWND window, std::vector<std::string> &paths);
+
+  //! Given alone to the core, it prints the paths of the copied files and quits
+  static constexpr const char *kCopiedFilesArgument = "--copied-files";
+
+  //! The paths of the files copied on this computer, one per line, in UTF-8
+  static std::string copiedFilesText();
+
+  //! What the core does when given kCopiedFilesArgument: print copiedFilesText(), the exit code is returned
+  static int printCopiedFiles();
+
+  //! Run \p commandLine and collect the lines it prints
+  /*!
+  The process runs as \p user if that is not null, on the desktop of the
+  session, without a window. It gets no handle of this process other than where
+  it prints to. Gives up after \p timeoutMs and ends the process. \p problem
+  tells what went wrong when false is returned.
+  */
+  static bool runForLines(
+      HANDLE user, const std::wstring &commandLine, int timeoutMs, std::vector<std::string> &lines, std::string &problem
+  );
 
   //! The format that marks the clipboard as Deskflow's
   static UINT ownershipFormat();

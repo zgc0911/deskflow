@@ -130,31 +130,6 @@ bool LocalFileSystem::runsAsSystem()
   return isSystemProcess();
 }
 
-LocalFileSystem::SessionUser::SessionUser()
-{
-  if (!runsAsSystem()) {
-    return;
-  }
-  DWORD session = 0;
-  HANDLE user = nullptr;
-  if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !WTSQueryUserToken(session, &user)) {
-    LOG_DEBUG("can't act as the logged on user, there may be none: %d", static_cast<int>(GetLastError()));
-    return;
-  }
-  m_acting = ImpersonateLoggedOnUser(user) != FALSE;
-  if (!m_acting) {
-    LOG_DEBUG("can't act as the logged on user: %d", static_cast<int>(GetLastError()));
-  }
-  CloseHandle(user);
-}
-
-LocalFileSystem::SessionUser::~SessionUser()
-{
-  if (m_acting) {
-    RevertToSelf();
-  }
-}
-
 bool LocalFileSystem::actAsSessionUser()
 {
   if (!runsAsSystem()) {
@@ -295,10 +270,6 @@ bool LocalFileSystem::runsAsSystem()
 {
   return false;
 }
-
-LocalFileSystem::SessionUser::SessionUser() = default;
-
-LocalFileSystem::SessionUser::~SessionUser() = default;
 
 struct LocalDirectory::Handle
 {

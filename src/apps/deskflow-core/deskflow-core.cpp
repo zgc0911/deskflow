@@ -19,7 +19,10 @@
 
 #if defined(Q_OS_WIN)
 #include "arch/win32/ArchMiscWindows.h"
+#include "platform/MSWindowsClipboardFiles.h"
 #include "platform/MSWindowsComSecurity.h"
+
+#include <cstring>
 #endif
 
 #include <QApplication>
@@ -71,6 +74,10 @@ App *createApp(const CoreArgParser &parser, EventQueue &events, const QString &p
 int main(int argc, char **argv)
 {
 #if defined(Q_OS_WIN)
+  // the core that runs as SYSTEM starts this as the logged on user, to learn what files the user copied
+  if (argc == 2 && std::strcmp(argv[1], MSWindowsClipboardFiles::kCopiedFilesArgument) == 0) {
+    return MSWindowsClipboardFiles::printCopiedFiles();
+  }
   ArchMiscWindows::setInstanceWin32(GetModuleHandle(nullptr));
   // before Qt or anything else uses COM: Explorer of the user pastes files through it
   const HRESULT comSecurity = allowUserToCallThroughCom();

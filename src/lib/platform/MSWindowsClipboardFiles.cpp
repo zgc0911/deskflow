@@ -20,9 +20,9 @@
 #include <QString>
 
 #include <ShellAPI.h>
+#include <WtsApi32.h>
 #include <ole2.h>
 
-#include <cstdio>
 #include <string>
 
 namespace {
@@ -33,6 +33,10 @@ const wchar_t *const kWindowName = L"DeskflowClipboardFiles";
 // thread meanwhile, to render what it reads from the clipboard Deskflow put there.
 const ULONGLONG kRetryForMs = 2000;
 const DWORD kRetryDelayMs = 10;
+
+// the process of the user that reads the copied files is quick, it starts and reads the clipboard
+const int kAskUserForMs = 3000;
+const size_t kMaxPrintedBytes = 16 * 1024 * 1024;
 
 //! Copy what a converter made into the data object, it is offered from memory
 void addConverted(
@@ -52,13 +56,6 @@ void addConverted(
   GlobalFree(converted);
 }
 
-std::string hexOf(HRESULT result)
-{
-  char text[16];
-  std::snprintf(text, sizeof(text), "0x%08lx", static_cast<unsigned long>(result));
-  return text;
-}
-
 //! The paths in a list of copied files as the shell hands it out
 void pathsOf(HDROP drop, std::vector<std::string> &paths)
 {
@@ -71,13 +68,6 @@ void pathsOf(HDROP drop, std::vector<std::string> &paths)
       paths.push_back(QString::fromStdWString(path).toStdString());
     }
   }
-}
-
-//! The list of the shell itself, it puts this on the clipboard along with the paths of copied files
-UINT shellListFormat()
-{
-  static const UINT format = RegisterClipboardFormatW(L"Shell IDList Array");
-  return format;
 }
 
 //! Read the paths of copied files with the functions of the clipboard, \p problem tells what went wrong
@@ -104,32 +94,6 @@ void readThroughClipboard(HWND window, std::vector<std::string> &paths, std::str
     }
   }
   CloseClipboard();
-}
-
-//! Ask the object that the program which copied put on the clipboard for the paths itself
-void readThroughObject(std::vector<std::string> &paths, std::string &problem)
-{
-  IDataObject *object = nullptr;
-  HRESULT result = OleGetClipboard(&object);
-  if (FAILED(result) || object == nullptr) {
-    problem = "no object: " + hexOf(result);
-    return;
-  }
-  FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-  STGMEDIUM medium = {};
-  result = object->GetData(&format, &medium);
-  object->Release();
-  if (FAILED(result)) {
-    problem = "the object gives no list: " + hexOf(result);
-    return;
-  }
-  if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal != nullptr) {
-    pathsOf(static_cast<HDROP>(medium.hGlobal), paths);
-  }
-  ReleaseStgMedium(&medium);
-  if (paths.empty()) {
-    problem = "the list of the object is empty";
-  }
 }
 
 //! Handle the messages of this thread for \p milliseconds, calls of other applications among them
@@ -454,42 +418,202 @@ bool MSWindowsClipboardFiles::takeOff()
 bool MSWindowsClipboardFiles::readFiles(HWND window, std::vector<std::string> &paths)
 {
   paths.clear();
-  // files of other computers are virtual: they have no paths and are never on the clipboard this way.
-  // copied in the shell, its own list is there too.
-  const bool listed = IsClipboardFormatAvailable(CF_HDROP) != FALSE;
-  if (!listed && IsClipboardFormatAvailable(shellListFormat()) == FALSE) {
-    return false;
-  }
-
-  // the core running as SYSTEM, as the background service starts it, has been seen to get no
-  // paths of files copied in the shell. what goes wrong is told in the log, each way is tried.
-  std::string problem = "no list on the clipboard";
-  if (listed) {
+  // files of other computers are virtual: they have no paths and are never on the clipboard this way
+  if (IsClipboardFormatAvailable(CF_HDROP)) {
+    std::string problem;
     readThroughClipboard(window, paths, problem);
-  }
-  if (paths.empty()) {
-    LOG_DEBUG("copied files not read from the clipboard: %s", problem.c_str());
-    readThroughObject(paths, problem);
     if (paths.empty()) {
-      LOG_DEBUG("copied files not read from the object on the clipboard: %s", problem.c_str());
+      LOG_WARN("the files copied on this computer can't be read from the clipboard: %s", problem.c_str());
     }
+    return !paths.empty();
   }
-  if (paths.empty() && deskflow::LocalFileSystem::runsAsSystem()) {
-    const deskflow::LocalFileSystem::SessionUser user;
-    if (user.acting()) {
-      readThroughClipboard(window, paths, problem);
-      if (paths.empty()) {
-        LOG_DEBUG("copied files not read as the logged on user either: %s", problem.c_str());
-      }
-    }
-  }
-
-  if (paths.empty()) {
-    if (listed) {
-      LOG_WARN("the files copied on this computer can't be read from the clipboard, they are not shared");
-    }
+  if (!deskflow::LocalFileSystem::runsAsSystem()) {
     return false;
   }
-  LOG_DEBUG("read %d copied files from the clipboard", static_cast<int>(paths.size()));
+
+  // what is seen is a copy of something else, files copied in the shell come without text
+  if (IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(ownershipFormat())) {
+    return false;
+  }
+  // the user is asked once for each change of the clipboard. only the core thread gets here.
+  static DWORD s_askedFor = 0;
+  static std::vector<std::string> s_answer;
+  const DWORD sequence = GetClipboardSequenceNumber();
+  if (sequence == 0 || sequence != s_askedFor) {
+    s_answer.clear();
+    s_askedFor = sequence;
+    DWORD session = 0;
+    HANDLE user = nullptr;
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !WTSQueryUserToken(session, &user)) {
+      LOG_DEBUG("copied files not read, no logged on user: %d", static_cast<int>(GetLastError()));
+      return false;
+    }
+    std::wstring program(MAX_PATH, L'\0');
+    for (;;) {
+      const DWORD length = GetModuleFileNameW(nullptr, program.data(), static_cast<DWORD>(program.size()));
+      if (length < program.size()) {
+        program.resize(length);
+        break;
+      }
+      program.resize(program.size() * 2);
+    }
+    const std::wstring commandLine =
+        L"\"" + program + L"\" " + QString::fromLatin1(kCopiedFilesArgument).toStdWString();
+    std::string problem;
+    if (runForLines(user, commandLine, kAskUserForMs, s_answer, problem)) {
+      LOG_DEBUG("the logged on user sees %d copied files", static_cast<int>(s_answer.size()));
+    } else {
+      LOG_WARN("the files copied on this computer can't be read as the logged on user: %s", problem.c_str());
+    }
+    CloseHandle(user);
+  }
+  paths = s_answer;
+  return !paths.empty();
+}
+
+std::string MSWindowsClipboardFiles::copiedFilesText()
+{
+  std::vector<std::string> paths;
+  std::string problem;
+  if (IsClipboardFormatAvailable(CF_HDROP)) {
+    // without a window, as nothing is written
+    readThroughClipboard(nullptr, paths, problem);
+  }
+  std::string text;
+  for (const auto &path : paths) {
+    text += path + "\n";
+  }
+  return text;
+}
+
+int MSWindowsClipboardFiles::printCopiedFiles()
+{
+  const std::string text = copiedFilesText();
+  DWORD written = 0;
+  const BOOL printed =
+      WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+  return (printed && written == text.size()) ? 0 : 1;
+}
+
+bool MSWindowsClipboardFiles::runForLines(
+    HANDLE user, const std::wstring &commandLine, int timeoutMs, std::vector<std::string> &lines, std::string &problem
+)
+{
+  lines.clear();
+  SECURITY_ATTRIBUTES inheritable = {sizeof(inheritable), nullptr, TRUE};
+  HANDLE readEnd = nullptr;
+  HANDLE writeEnd = nullptr;
+  if (!CreatePipe(&readEnd, &writeEnd, &inheritable, 0)) {
+    problem = "no pipe: " + std::to_string(GetLastError());
+    return false;
+  }
+  SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
+
+  // the process may be the user's: it gets where to print and nothing else of this one
+  SIZE_T listSize = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &listSize);
+  std::vector<BYTE> listBuffer(listSize);
+  auto *list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(listBuffer.data());
+  const bool listed = InitializeProcThreadAttributeList(list, 1, 0, &listSize) != FALSE;
+  const bool restricted =
+      listed && UpdateProcThreadAttribute(
+                    list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &writeEnd, sizeof(writeEnd), nullptr, nullptr
+                );
+
+  STARTUPINFOEXW startup = {};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdOutput = writeEnd;
+  startup.lpAttributeList = list;
+  // a process of the user goes to the desktop of the session, one of this process stays where this one is
+  wchar_t desktop[] = L"winsta0\\default";
+  if (user != nullptr) {
+    startup.StartupInfo.lpDesktop = desktop;
+  }
+
+  std::wstring command = commandLine;
+  PROCESS_INFORMATION process = {};
+  const DWORD flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
+  BOOL started = FALSE;
+  if (restricted) {
+    started = (user != nullptr) ? CreateProcessAsUserW(
+                                      user, nullptr, command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr,
+                                      &startup.StartupInfo, &process
+                                  )
+                                : CreateProcessW(
+                                      nullptr, command.data(), nullptr, nullptr, TRUE, flags, nullptr, nullptr,
+                                      &startup.StartupInfo, &process
+                                  );
+  }
+  const DWORD error = GetLastError();
+  if (listed) {
+    DeleteProcThreadAttributeList(list);
+  }
+  // only the process holds the end it prints to: reading stops once it is gone
+  CloseHandle(writeEnd);
+  if (!started) {
+    CloseHandle(readEnd);
+    problem =
+        restricted ? "can't start it: " + std::to_string(error) : "can't limit what it gets: " + std::to_string(error);
+    return false;
+  }
+  CloseHandle(process.hThread);
+
+  std::string output;
+  const ULONGLONG deadline = GetTickCount64() + static_cast<ULONGLONG>(timeoutMs);
+  bool ended = false;
+  bool ok = true;
+  for (;;) {
+    DWORD available = 0;
+    if (PeekNamedPipe(readEnd, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
+      std::string chunk(available, '\0');
+      DWORD got = 0;
+      if (ReadFile(readEnd, chunk.data(), available, &got, nullptr)) {
+        output.append(chunk.data(), got);
+      }
+      if (output.size() > kMaxPrintedBytes) {
+        TerminateProcess(process.hProcess, 1);
+        problem = "it printed too much";
+        ok = false;
+        break;
+      }
+      continue;
+    }
+    if (ended) {
+      break;
+    }
+    if (WaitForSingleObject(process.hProcess, 10) == WAIT_OBJECT_0) {
+      // what it printed last may still be on the way
+      ended = true;
+      continue;
+    }
+    if (GetTickCount64() > deadline) {
+      TerminateProcess(process.hProcess, 1);
+      problem = "it did not finish in time";
+      ok = false;
+      break;
+    }
+  }
+  CloseHandle(process.hProcess);
+  CloseHandle(readEnd);
+  if (!ok) {
+    return false;
+  }
+
+  size_t start = 0;
+  while (start < output.size()) {
+    size_t end = output.find('\n', start);
+    if (end == std::string::npos) {
+      end = output.size();
+    }
+    std::string line = output.substr(start, end - start);
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (!line.empty()) {
+      lines.push_back(line);
+    }
+    start = end + 1;
+  }
   return true;
 }

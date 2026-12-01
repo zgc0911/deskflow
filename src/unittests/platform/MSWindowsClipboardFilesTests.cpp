@@ -795,6 +795,35 @@ void MSWindowsClipboardFilesTests::readFiles_reportsCopiedPaths()
   QCOMPARE(QString::fromStdString(paths[1]), copied[1]);
   // nothing that marks it as Deskflow's: the user copied it
   QVERIFY(!MSWindowsClipboard::isOwnedByDeskflow());
+
+  // what the process of the user prints for the core that runs as SYSTEM
+  const QString text = QString::fromStdString(MSWindowsClipboardFiles::copiedFilesText());
+  QCOMPARE(text, copied[0] + "\n" + copied[1] + "\n");
+}
+
+void MSWindowsClipboardFilesTests::runForLines_collectsWhatItPrints()
+{
+  // lines ended the way Windows ends them, one of them empty
+  const std::wstring command = L"cmd.exe /d /c \"echo C:\\one& echo.& echo C:\\two\"";
+  std::vector<std::string> lines;
+  std::string problem;
+  QVERIFY2(MSWindowsClipboardFiles::runForLines(nullptr, command, 10000, lines, problem), problem.c_str());
+  QCOMPARE(lines.size(), size_t{2});
+  QCOMPARE(lines[0], std::string("C:\\one"));
+  QCOMPARE(lines[1], std::string("C:\\two"));
+}
+
+void MSWindowsClipboardFilesTests::runForLines_endsWhatTakesTooLong()
+{
+  // about 20 seconds unless it is ended
+  const std::wstring command = L"cmd.exe /d /c \"ping -n 20 127.0.0.1 > nul\"";
+  std::vector<std::string> lines;
+  std::string problem;
+  QElapsedTimer timer;
+  timer.start();
+  QVERIFY(!MSWindowsClipboardFiles::runForLines(nullptr, command, 500, lines, problem));
+  QVERIFY(!problem.empty());
+  QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
 }
 
 QTEST_MAIN(MSWindowsClipboardFilesTests)

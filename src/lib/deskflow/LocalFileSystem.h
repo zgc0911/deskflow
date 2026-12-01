@@ -56,29 +56,6 @@ bool actAsSessionUser();
 //! Whether this process runs as SYSTEM, as the background service of Windows starts it
 bool runsAsSystem();
 
-//! While it lives, the thread that made it acts as the user logged on to the session
-/*!
-Only where the process runs as SYSTEM, see runsAsSystem(), and not on a thread
-that called actAsSessionUser().
-*/
-class SessionUser
-{
-public:
-  SessionUser();
-  ~SessionUser();
-  SessionUser(const SessionUser &) = delete;
-  SessionUser &operator=(const SessionUser &) = delete;
-
-  //! The thread acts as the user now
-  bool acting() const
-  {
-    return m_acting;
-  }
-
-private:
-  bool m_acting = false;
-};
-
 } // namespace LocalFileSystem
 
 //! The entries of a local directory, one at a time
