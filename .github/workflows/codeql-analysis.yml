@@ -28,6 +28,8 @@ concurrency:
 
 jobs:
   codeql:
+    # a fork builds only what it needs, see the continuous integration workflow
+    if: github.repository == 'deskflow/deskflow'
     runs-on: ubuntu-latest
     container: debian:trixie-slim
     timeout-minutes: 20
