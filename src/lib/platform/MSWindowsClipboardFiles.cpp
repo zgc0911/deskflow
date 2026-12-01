@@ -36,6 +36,8 @@ const DWORD kRetryDelayMs = 10;
 
 // the process of the user that reads the copied files is quick, it starts and reads the clipboard
 const int kAskUserForMs = 3000;
+// asking failed: asked again on a later switch, not on the one right after
+const ULONGLONG kAskAgainAfterMs = 2000;
 const size_t kMaxPrintedBytes = 16 * 1024 * 1024;
 
 //! Copy what a converter made into the data object, it is offered from memory
@@ -435,13 +437,20 @@ bool MSWindowsClipboardFiles::readFiles(HWND window, std::vector<std::string> &p
   if (IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(ownershipFormat())) {
     return false;
   }
-  // the user is asked once for each change of the clipboard. only the core thread gets here.
+  // the user is asked once for each change of the clipboard. when that failed it is asked again,
+  // but not for the other clipboard of the same switch, which comes right after. only the core
+  // thread gets here.
   static DWORD s_askedFor = 0;
+  static bool s_answered = false;
+  static ULONGLONG s_failedAt = 0;
   static std::vector<std::string> s_answer;
   const DWORD sequence = GetClipboardSequenceNumber();
-  if (sequence == 0 || sequence != s_askedFor) {
+  const bool askAgain = !s_answered && GetTickCount64() - s_failedAt > kAskAgainAfterMs;
+  if (sequence == 0 || sequence != s_askedFor || askAgain) {
     s_answer.clear();
     s_askedFor = sequence;
+    s_answered = false;
+    s_failedAt = GetTickCount64();
     DWORD session = 0;
     HANDLE user = nullptr;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || !WTSQueryUserToken(session, &user)) {
@@ -461,8 +470,10 @@ bool MSWindowsClipboardFiles::readFiles(HWND window, std::vector<std::string> &p
         L"\"" + program + L"\" " + QString::fromLatin1(kCopiedFilesArgument).toStdWString();
     std::string problem;
     if (runForLines(user, commandLine, kAskUserForMs, s_answer, problem)) {
+      s_answered = true;
       LOG_DEBUG("the logged on user sees %d copied files", static_cast<int>(s_answer.size()));
     } else {
+      s_answer.clear();
       LOG_WARN("the files copied on this computer can't be read as the logged on user: %s", problem.c_str());
     }
     CloseHandle(user);
@@ -471,28 +482,33 @@ bool MSWindowsClipboardFiles::readFiles(HWND window, std::vector<std::string> &p
   return !paths.empty();
 }
 
-std::string MSWindowsClipboardFiles::copiedFilesText()
+bool MSWindowsClipboardFiles::copiedFilesText(std::string &text)
 {
+  text.clear();
+  if (!IsClipboardFormatAvailable(CF_HDROP)) {
+    // nothing copied: an answer too
+    return true;
+  }
   std::vector<std::string> paths;
   std::string problem;
-  if (IsClipboardFormatAvailable(CF_HDROP)) {
-    // without a window, as nothing is written
-    readThroughClipboard(nullptr, paths, problem);
-  }
-  std::string text;
+  // without a window, as nothing is written
+  readThroughClipboard(nullptr, paths, problem);
   for (const auto &path : paths) {
     text += path + "\n";
   }
-  return text;
+  return !paths.empty();
 }
 
 int MSWindowsClipboardFiles::printCopiedFiles()
 {
-  const std::string text = copiedFilesText();
+  std::string text;
+  if (!copiedFilesText(text)) {
+    return kCopiedFilesUnreadable;
+  }
   DWORD written = 0;
   const BOOL printed =
       WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
-  return (printed && written == text.size()) ? 0 : 1;
+  return (printed && written == text.size()) ? 0 : kCopiedFilesUnreadable;
 }
 
 bool MSWindowsClipboardFiles::runForLines(
@@ -564,13 +580,24 @@ bool MSWindowsClipboardFiles::runForLines(
   bool ended = false;
   bool ok = true;
   for (;;) {
+    if (GetTickCount64() > deadline) {
+      // ended, a process it started may still print to the same pipe
+      TerminateProcess(process.hProcess, 1);
+      problem = "it did not finish in time";
+      ok = false;
+      break;
+    }
     DWORD available = 0;
     if (PeekNamedPipe(readEnd, nullptr, 0, nullptr, &available, nullptr) && available > 0) {
       std::string chunk(available, '\0');
       DWORD got = 0;
-      if (ReadFile(readEnd, chunk.data(), available, &got, nullptr)) {
-        output.append(chunk.data(), got);
+      if (!ReadFile(readEnd, chunk.data(), available, &got, nullptr)) {
+        TerminateProcess(process.hProcess, 1);
+        problem = "can't read what it printed: " + std::to_string(GetLastError());
+        ok = false;
+        break;
       }
+      output.append(chunk.data(), got);
       if (output.size() > kMaxPrintedBytes) {
         TerminateProcess(process.hProcess, 1);
         problem = "it printed too much";
@@ -585,14 +612,12 @@ bool MSWindowsClipboardFiles::runForLines(
     if (WaitForSingleObject(process.hProcess, 10) == WAIT_OBJECT_0) {
       // what it printed last may still be on the way
       ended = true;
-      continue;
     }
-    if (GetTickCount64() > deadline) {
-      TerminateProcess(process.hProcess, 1);
-      problem = "it did not finish in time";
-      ok = false;
-      break;
-    }
+  }
+  DWORD exitCode = 0;
+  if (ok && (!GetExitCodeProcess(process.hProcess, &exitCode) || exitCode != 0)) {
+    problem = "it ended with " + std::to_string(exitCode);
+    ok = false;
   }
   CloseHandle(process.hProcess);
   CloseHandle(readEnd);

@@ -98,17 +98,26 @@ public:
   static constexpr const char *kCopiedFilesArgument = "--copied-files";
 
   //! The paths of the files copied on this computer, one per line, in UTF-8
-  static std::string copiedFilesText();
+  /*!
+  Empty if no files are copied. False if files are copied and can't be read.
+  */
+  static bool copiedFilesText(std::string &text);
 
   //! What the core does when given kCopiedFilesArgument: print copiedFilesText(), the exit code is returned
+  /*!
+  Zero when it printed the files or there are none, kCopiedFilesUnreadable
+  when files are copied and can't be read or printed.
+  */
   static int printCopiedFiles();
+  static constexpr int kCopiedFilesUnreadable = 2;
 
   //! Run \p commandLine and collect the lines it prints
   /*!
   The process runs as \p user if that is not null, on the desktop of the
   session, without a window. It gets no handle of this process other than where
-  it prints to. Gives up after \p timeoutMs and ends the process. \p problem
-  tells what went wrong when false is returned.
+  it prints to. Gives up after \p timeoutMs and ends the process. False also
+  when it ends with an exit code other than zero. \p problem tells what went
+  wrong when false is returned.
   */
   static bool runForLines(
       HANDLE user, const std::wstring &commandLine, int timeoutMs, std::vector<std::string> &lines, std::string &problem

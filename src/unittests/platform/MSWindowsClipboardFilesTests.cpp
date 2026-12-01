@@ -797,8 +797,9 @@ void MSWindowsClipboardFilesTests::readFiles_reportsCopiedPaths()
   QVERIFY(!MSWindowsClipboard::isOwnedByDeskflow());
 
   // what the process of the user prints for the core that runs as SYSTEM
-  const QString text = QString::fromStdString(MSWindowsClipboardFiles::copiedFilesText());
-  QCOMPARE(text, copied[0] + "\n" + copied[1] + "\n");
+  std::string text;
+  QVERIFY(MSWindowsClipboardFiles::copiedFilesText(text));
+  QCOMPARE(QString::fromStdString(text), copied[0] + "\n" + copied[1] + "\n");
 }
 
 void MSWindowsClipboardFilesTests::runForLines_collectsWhatItPrints()
@@ -815,8 +816,8 @@ void MSWindowsClipboardFilesTests::runForLines_collectsWhatItPrints()
 
 void MSWindowsClipboardFilesTests::runForLines_endsWhatTakesTooLong()
 {
-  // about 20 seconds unless it is ended
-  const std::wstring command = L"cmd.exe /d /c \"ping -n 20 127.0.0.1 > nul\"";
+  // about 20 seconds unless it is ended, and nothing else to end
+  const std::wstring command = L"ping.exe -n 20 127.0.0.1";
   std::vector<std::string> lines;
   std::string problem;
   QElapsedTimer timer;
@@ -824,6 +825,29 @@ void MSWindowsClipboardFilesTests::runForLines_endsWhatTakesTooLong()
   QVERIFY(!MSWindowsClipboardFiles::runForLines(nullptr, command, 500, lines, problem));
   QVERIFY(!problem.empty());
   QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+}
+
+void MSWindowsClipboardFilesTests::runForLines_endsWhatKeepsPrinting()
+{
+  // prints without end: the time limit holds all the same
+  const std::wstring command = L"cmd.exe /d /c \"for /l %i in (0,0,1) do @echo C:\\copied\"";
+  std::vector<std::string> lines;
+  std::string problem;
+  QElapsedTimer timer;
+  timer.start();
+  QVERIFY(!MSWindowsClipboardFiles::runForLines(nullptr, command, 500, lines, problem));
+  QVERIFY(!problem.empty());
+  QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+}
+
+void MSWindowsClipboardFilesTests::runForLines_failsWhenTheProcessFails()
+{
+  // the process of the user could not read the copied files
+  const std::wstring command = L"cmd.exe /d /c \"echo C:\\partly& exit 2\"";
+  std::vector<std::string> lines;
+  std::string problem;
+  QVERIFY(!MSWindowsClipboardFiles::runForLines(nullptr, command, 10000, lines, problem));
+  QVERIFY2(problem.find('2') != std::string::npos, problem.c_str());
 }
 
 QTEST_MAIN(MSWindowsClipboardFilesTests)

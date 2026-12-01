@@ -39,6 +39,8 @@ private Q_SLOTS:
   void readFiles_reportsCopiedPaths();
   void runForLines_collectsWhatItPrints();
   void runForLines_endsWhatTakesTooLong();
+  void runForLines_endsWhatKeepsPrinting();
+  void runForLines_failsWhenTheProcessFails();
 
 private:
   QString sourcePath(const QString &relative) const;
