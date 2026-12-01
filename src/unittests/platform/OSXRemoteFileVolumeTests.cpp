@@ -952,6 +952,15 @@ void OSXRemoteFileVolumeTests::volumeLost_isMountedAgain()
   QCOMPARE(output, QByteArray("deep down"));
 }
 
+void OSXRemoteFileVolumeTests::mounted_isReadOnce()
+{
+  // macOS asks the user the first time a program reads a network volume. this process may.
+  Pasting pasting;
+  QVERIFY(pasting.mounted);
+  QVERIFY(waitFor([&] { return pasting.volume->access() != OSXRemoteFileVolume::Access::Unknown; }, 10000));
+  QCOMPARE(pasting.volume->access(), OSXRemoteFileVolume::Access::Allowed);
+}
+
 void OSXRemoteFileVolumeTests::contains_tellsWhatIsOnAVolume()
 {
   Pasting pasting;

@@ -289,6 +289,12 @@ bool OSXRemoteFileVolume::isMounted() const
   return m_mounting == Mounting::Mounted;
 }
 
+OSXRemoteFileVolume::Access OSXRemoteFileVolume::access() const
+{
+  std::scoped_lock lock{m_mutex};
+  return m_access;
+}
+
 bool OSXRemoteFileVolume::waitUntilMounted(int timeoutMs) const
 {
   std::unique_lock lock{m_mutex};
@@ -471,7 +477,38 @@ bool OSXRemoteFileVolume::mountNow()
   }
   m_server = std::move(server);
   LOG_DEBUG("files copied on other computers appear in %s", mountedAt.c_str());
+  checkAccess(mountedAt);
   return true;
+}
+
+void OSXRemoteFileVolume::checkAccess(const std::string &point)
+{
+  // the first time, macOS asks the user and holds this thread until the answer. the root of the
+  // volume is answered here, without asking the other computer.
+  DIR *directory = ::opendir(point.c_str());
+  const int error = errno;
+  if (directory != nullptr) {
+    while (::readdir(directory) != nullptr) {
+    }
+    ::closedir(directory);
+  }
+  Access access = Access::Allowed;
+  if (directory == nullptr) {
+    access = (error == EPERM || error == EACCES) ? Access::Refused : Access::Unknown;
+  }
+  {
+    std::scoped_lock lock{m_mutex};
+    m_access = access;
+  }
+  if (access == Access::Refused) {
+    LOG_WARN(
+        "macOS does not let Deskflow read the volume for copied files, files copied on other computers can't be "
+        "pasted here. Allow Deskflow to access network volumes in System Settings, Privacy & Security, Files and "
+        "Folders"
+    );
+  } else if (access == Access::Unknown) {
+    LOG_WARN("can't read the volume for copied files: %s", std::strerror(error));
+  }
 }
 
 void OSXRemoteFileVolume::discardMount(bool unmountIt)

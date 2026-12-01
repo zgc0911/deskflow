@@ -83,6 +83,24 @@ public:
 
   bool isMounted() const;
 
+  //! Whether macOS lets this process read the volume
+  enum class Access
+  {
+    Unknown,
+    Allowed,
+    Refused
+  };
+
+  //! Whether this process may read the volume, as found when it was last mounted
+  /*!
+  The volume is a network volume to macOS, which asks the user whether
+  Deskflow may read such volumes. A file on the pasteboard is given to other
+  programs only if the program that put it there may read it. So the volume
+  is read once after it is mounted, which makes macOS ask. Unknown until that
+  is answered.
+  */
+  Access access() const;
+
   //! Where the volume is mounted, empty if it is not
   std::string mountPoint() const;
 
@@ -121,6 +139,8 @@ private:
   void run();
   //! Runs on the thread of the volume, without the mutex
   bool mountNow();
+  //! Read the volume mounted at \p point once, see access(). Runs like mountNow.
+  void checkAccess(const std::string &point);
   void discardMount(bool unmountIt);
 
   Options m_options;
@@ -132,6 +152,7 @@ private:
   mutable std::mutex m_mutex;
   mutable std::condition_variable m_changed;
   Mounting m_mounting = Mounting::Pending;
+  Access m_access = Access::Unknown;
   bool m_stop = false;
   //! Makes the mount command give up, read without the mutex
   std::atomic<bool> m_cancel{false};

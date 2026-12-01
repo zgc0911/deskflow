@@ -48,6 +48,13 @@ bool OSXClipboardFiles::put(const deskflow::ClipboardFileList &list)
     LOG_WARN("the files copied on the other computer can't be pasted here");
     return false;
   }
+  if (m_volume->access() == deskflow::OSXRemoteFileVolume::Access::Refused) {
+    // put there anyway: the user may allow it meanwhile, other programs are then given the files
+    LOG_WARN(
+        "the files copied on the other computer can't be pasted here until Deskflow may access network volumes, "
+        "see System Settings, Privacy & Security, Files and Folders"
+    );
+  }
   if (paths.size() < list.entries.size()) {
     LOG_WARN(
         "%d of the files copied on the other computer can't be pasted here, their names are too long or not valid",

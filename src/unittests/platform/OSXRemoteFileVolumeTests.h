@@ -34,6 +34,7 @@ private Q_SLOTS:
   void mountCommandSlowOrFailing_neverHoldsUpAddingFiles();
   void volumeLost_isMountedAgain();
   void contains_tellsWhatIsOnAVolume();
+  void mounted_isReadOnce();
 
 private:
   QString sourcePath(const QString &relative) const;
